@@ -1,0 +1,81 @@
+name: STEM signed APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - STEM-source.zip
+      - .github/workflows/build.yml
+permissions:
+  contents: read
+concurrency:
+  group: stem-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract fixed source archive
+        run: |
+          test -f STEM-source.zip
+          mkdir -p stem-project
+          unzip -q STEM-source.zip -d stem-project
+          test -f stem-project/settings.gradle
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: JVM regression, software intelligence and chat tests
+        working-directory: stem-project
+        run: |
+          bash tests/run.sh
+          java tests/ParseSources.java app/src/main/java
+          python3 tests/migration_test.py
+          python3 tests/chat_paging_test.py
+          python3 tests/source_snapshot_test.py
+          python3 tests/memory_migration_v26.py
+          python3 tests/preservation_v36.py
+          python3 tests/speech_corpus_v27.py
+          python3 tests/research_v33_test.py
+      - name: BIP39 BIP84 and EIP155 wallet standards tests
+        working-directory: stem-project
+        run: gradle --no-daemon :app:testReleaseUnitTest
+      - name: Restore permanent signing key
+        env:
+          STEM_KEYSTORE_BASE64: ${{ secrets.STEM_KEYSTORE_BASE64 }}
+          STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_KEYSTORE_PASSWORD }}
+          STEM_KEY_ALIAS: ${{ secrets.STEM_KEY_ALIAS }}
+          STEM_KEY_PASSWORD: ${{ secrets.STEM_KEY_PASSWORD }}
+        working-directory: stem-project
+        run: |
+          test -n "$STEM_KEYSTORE_BASE64" && test -n "$STEM_KEYSTORE_PASSWORD" && test -n "$STEM_KEY_ALIAS" && test -n "$STEM_KEY_PASSWORD"
+          umask 077
+          printf '%s' "$STEM_KEYSTORE_BASE64" | base64 --decode > stem-release.jks
+      - name: Build and verify APK
+        env:
+          STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_KEYSTORE_PASSWORD }}
+          STEM_KEY_ALIAS: ${{ secrets.STEM_KEY_ALIAS }}
+          STEM_KEY_PASSWORD: ${{ secrets.STEM_KEY_PASSWORD }}
+        working-directory: stem-project
+        run: |
+          gradle --no-daemon :app:assembleRelease
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk > apk-info.txt
+          grep -E "^(package:|sdkVersion:|targetSdkVersion:)" apk-info.txt
+          grep -q "name='meteapps.stem'" apk-info.txt
+          grep -q "versionCode='36'" apk-info.txt
+          grep -q "versionName='3.6'" apk-info.txt
+          grep -q "sdkVersion:'31'" apk-info.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STEM-APK
+          path: stem-project/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      - if: always()
+        run: rm -f stem-project/stem-release.jks
