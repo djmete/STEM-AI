@@ -20,14 +20,20 @@ jobs:
       LC_ALL: C.UTF-8
     steps:
       - uses: actions/checkout@v4
-      - name: Extract and verify source
+      - name: Source preflight
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/stem-logs" stem-project
-          unzip -t STEM-source.zip > "$RUNNER_TEMP/stem-logs/archive.txt"
-          unzip -q STEM-source.zip -d stem-project
-          test -f stem-project/settings.gradle
-          sha256sum STEM-source.zip > "$RUNNER_TEMP/stem-logs/source-sha256.txt"
+          {
+            test -s STEM-source.zip
+            unzip -t STEM-source.zip
+            unzip -q STEM-source.zip -d stem-project
+            test -f stem-project/settings.gradle
+            test -f stem-project/app/build.gradle
+            grep -F "versionCode 38; versionName '3.8'" stem-project/app/build.gradle
+            sha256sum STEM-source.zip
+          } 2>&1 | tee "$RUNNER_TEMP/stem-logs/01-source.txt"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -36,29 +42,56 @@ jobs:
         with:
           gradle-version: '8.9'
       - uses: android-actions/setup-android@v3
-      - name: Install Android SDK
+      - name: Install SDK and show toolchain
         shell: bash
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 2>&1 | tee "$RUNNER_TEMP/stem-logs/sdk.txt"
-      - name: JVM regression and preservation
+        run: |
+          set -euo pipefail
+          {
+            java -version
+            gradle --version
+            sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+            test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+            test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          } 2>&1 | tee "$RUNNER_TEMP/stem-logs/02-toolchain.txt"
+      - name: JVM regression and data preservation
         working-directory: stem-project
         shell: bash
         run: |
+          set -euo pipefail
           {
-            bash tests/run.sh &&
-            java tests/ParseSources.java app/src/main/java &&
-            python3 tests/migration_test.py &&
-            python3 tests/chat_paging_test.py &&
-            python3 tests/source_snapshot_test.py &&
-            python3 tests/memory_migration_v26.py &&
-            python3 tests/preservation_v37.py &&
-            python3 tests/speech_corpus_v27.py &&
+            bash tests/run.sh
+            java tests/ParseSources.java app/src/main/java
+            python3 tests/migration_test.py
+            python3 tests/chat_paging_test.py
+            python3 tests/source_snapshot_test.py
+            python3 tests/memory_migration_v26.py
+            python3 tests/preservation_v38.py
+            python3 tests/speech_corpus_v27.py
             python3 tests/research_v33_test.py
-          } 2>&1 | tee "$RUNNER_TEMP/stem-logs/regression.txt"
-      - name: Android compile and wallet standards unit tests
+          } 2>&1 | tee "$RUNNER_TEMP/stem-logs/03-regression.txt"
+      - name: Android compile (no signing secrets)
         working-directory: stem-project
         shell: bash
-        run: gradle --no-daemon --console=plain --stacktrace :app:compileReleaseJavaWithJavac :app:testReleaseUnitTest 2>&1 | tee "$RUNNER_TEMP/stem-logs/android-tests.txt"
-      - name: Restore permanent signing key
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --console=plain --stacktrace :app:compileReleaseJavaWithJavac 2>&1 | tee "$RUNNER_TEMP/stem-logs/04-compile.txt"
+      - name: Android wallet standards and unit tests
+        working-directory: stem-project
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --console=plain --stacktrace :app:testReleaseUnitTest 2>&1 | tee "$RUNNER_TEMP/stem-logs/05-unit-tests.txt"
+      - name: Build unsigned APK (no signing secrets)
+        working-directory: stem-project
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            gradle --no-daemon --console=plain --stacktrace :app:assembleRelease
+            test -s app/build/outputs/apk/release/app-release-unsigned.apk
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release-unsigned.apk
+          } 2>&1 | tee "$RUNNER_TEMP/stem-logs/06-assemble.txt"
+      - name: Sign APK using existing permanent key
         env:
           STEM_KEYSTORE_BASE64: ${{ secrets.STEM_KEYSTORE_BASE64 }}
           STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_KEYSTORE_PASSWORD }}
@@ -67,43 +100,56 @@ jobs:
         working-directory: stem-project
         shell: bash
         run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/stem-release.jks"
+          aligned="$RUNNER_TEMP/stem-aligned.apk"
+          trap 'rm -f "$key" "$aligned"' EXIT
+          log="$RUNNER_TEMP/stem-logs/07-signing.txt"
           for name in STEM_KEYSTORE_BASE64 STEM_KEYSTORE_PASSWORD STEM_KEY_ALIAS STEM_KEY_PASSWORD; do
             if [[ -z "${!name}" ]]; then
-              echo "Missing signing secret: $name" | tee -a "$RUNNER_TEMP/stem-logs/signing.txt"
+              echo "Missing signing secret: $name" | tee -a "$log"
               exit 1
             fi
           done
-          umask 077
-          printf '%s' "$STEM_KEYSTORE_BASE64" | base64 --decode > stem-release.jks
-          test -s stem-release.jks
-          echo 'Signing key restored (contents not logged)' > "$RUNNER_TEMP/stem-logs/signing.txt"
-      - name: Build and verify signed APK
-        env:
-          STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_KEYSTORE_PASSWORD }}
-          STEM_KEY_ALIAS: ${{ secrets.STEM_KEY_ALIAS }}
-          STEM_KEY_PASSWORD: ${{ secrets.STEM_KEY_PASSWORD }}
-        working-directory: stem-project
+          if ! printf '%s' "$STEM_KEYSTORE_BASE64" | base64 --decode > "$key"; then
+            echo 'Invalid keystore Base64' | tee -a "$log"; exit 1
+          fi
+          test -s "$key"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if ! "$bt/zipalign" -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$aligned"; then
+            echo 'zipalign failed' | tee -a "$log"; exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/stem-apk"
+          # Passwords are read from environment, never passed as literal arguments or printed.
+          if ! "$bt/apksigner" sign --ks "$key" --ks-key-alias "$STEM_KEY_ALIAS" --ks-pass env:STEM_KEYSTORE_PASSWORD --key-pass env:STEM_KEY_PASSWORD --out "$RUNNER_TEMP/stem-apk/app-release.apk" "$aligned"; then
+            echo 'apksigner failed; check the existing alias, keystore and passwords in Actions' | tee -a "$log"; exit 1
+          fi
+          echo 'APK signed using the supplied existing key' > "$log"
+      - name: Verify signed APK and release identity
         shell: bash
         run: |
-          # Do not publish Gradle signing logs containing sensitive environment data.
-          gradle --no-daemon --console=plain :app:assembleRelease
-          APK=app/build/outputs/apk/release/app-release.apk
+          set -euo pipefail
+          APK="$RUNNER_TEMP/stem-apk/app-release.apk"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" > "$RUNNER_TEMP/stem-logs/apk-signature.txt"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" > "$RUNNER_TEMP/stem-logs/apk-info.txt"
-          grep -E '^(package:|sdkVersion:|targetSdkVersion:)' "$RUNNER_TEMP/stem-logs/apk-info.txt"
-          grep -q "name='meteapps.stem'" "$RUNNER_TEMP/stem-logs/apk-info.txt"
-          grep -q "versionCode='37'" "$RUNNER_TEMP/stem-logs/apk-info.txt"
-          grep -q "versionName='3.7'" "$RUNNER_TEMP/stem-logs/apk-info.txt"
-          grep -q "sdkVersion:'31'" "$RUNNER_TEMP/stem-logs/apk-info.txt"
+          "$bt/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/stem-logs/08-signature.txt" 2>&1
+          "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/stem-logs/09-apk-info.txt" 2>&1
+          grep -E '^(package:|sdkVersion:|targetSdkVersion:)' "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "name='meteapps.stem'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionCode='38'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionName='3.8'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "sdkVersion:'31'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          sha256sum "$APK" > "$RUNNER_TEMP/stem-logs/10-apk-sha256.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: STEM-APK
-          path: stem-project/app/build/outputs/apk/release/app-release.apk
+          path: ${{ runner.temp }}/stem-apk/app-release.apk
           if-no-files-found: error
-      - name: Remove signing key
+      - name: Clean signing material
         if: always()
-        run: rm -f stem-project/stem-release.jks
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/stem-release.jks" "$RUNNER_TEMP/stem-aligned.apk" stem-project/stem-release.jks
       - name: Save build diagnostics even on failure
         if: always()
         uses: actions/upload-artifact@v4
