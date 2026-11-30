@@ -14,7 +14,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 145
     env:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
@@ -31,7 +31,7 @@ jobs:
             unzip -q STEM-source.zip -d stem-project
             test -f stem-project/settings.gradle
             test -f stem-project/app/build.gradle
-            grep -F "versionCode 41; versionName '4.1'" stem-project/app/build.gradle
+            grep -F "versionCode 138; versionName '13.8'" stem-project/app/build.gradle
             sha256sum STEM-source.zip
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/01-source.txt"
       - uses: actions/setup-java@v4
@@ -90,9 +90,10 @@ jobs:
             python3 tests/chat_paging_test.py
             python3 tests/source_snapshot_test.py
             python3 tests/memory_migration_v26.py
-            python3 tests/preservation_v41.py
+            python3 tests/preservation_v134.py
             python3 tests/interface_v39_test.py
             python3 tests/paging_v41_test.py
+            python3 tests/media_v43_test.py
             python3 tests/speech_corpus_v27.py
             python3 tests/research_v33_test.py
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/03-regression.txt"
@@ -113,7 +114,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash tools/build_native_v40.sh 2>&1 | tee "$RUNNER_TEMP/stem-logs/06-native.txt"
+          bash tools/build_native_v43.sh 2>&1 | tee "$RUNNER_TEMP/stem-logs/06-native.txt"
+      - name: Optional ARM dotprod FP16 CPU backend
+        working-directory: stem-project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if timeout 20m bash tools/build_dotprod_v46.sh 2>&1 | tee "$RUNNER_TEMP/stem-logs/06-dotprod.txt"; then
+            echo 'Optional ARM CPU binary built'
+          else
+            rm -f app/build/generated/stem-native/arm64-v8a/libstem_llama_dot.so
+            echo '::warning::ARM dotprod binary unavailable; keeping portable CPU build'
+          fi
+      - name: Optional Vulkan GPU backend
+        working-directory: stem-project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if timeout 25m bash tools/build_vulkan_v45.sh 2>&1 | tee "$RUNNER_TEMP/stem-logs/06-vulkan.txt"; then
+            echo 'Optional Vulkan binary built; device validation still required'
+          else
+            rm -f app/build/generated/stem-native/arm64-v8a/libstem_llama_vk.so
+            echo '::warning::Vulkan unavailable; keeping CPU and Whisper builds'
+          fi
       - name: Build unsigned APK (no signing secrets)
         working-directory: stem-project
         shell: bash
@@ -125,6 +148,12 @@ jobs:
             unzip -Z1 app/build/outputs/apk/release/app-release-unsigned.apk > "$RUNNER_TEMP/stem-logs/apk-entries.txt"
             grep -Fx lib/arm64-v8a/libstem_llama.so "$RUNNER_TEMP/stem-logs/apk-entries.txt"
             grep -Fx lib/arm64-v8a/libstem_whisper.so "$RUNNER_TEMP/stem-logs/apk-entries.txt"
+            if [[ -s app/build/generated/stem-native/arm64-v8a/libstem_llama_dot.so ]]; then
+              grep -Fx lib/arm64-v8a/libstem_llama_dot.so "$RUNNER_TEMP/stem-logs/apk-entries.txt"
+            fi
+            if [[ -s app/build/generated/stem-native/arm64-v8a/libstem_llama_vk.so ]]; then
+              grep -Fx lib/arm64-v8a/libstem_llama_vk.so "$RUNNER_TEMP/stem-logs/apk-entries.txt"
+            fi
             "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release-unsigned.apk
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/06-assemble.txt"
       - name: Sign APK using existing permanent key
@@ -173,8 +202,8 @@ jobs:
           "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/stem-logs/09-apk-info.txt" 2>&1
           grep -E '^(package:|sdkVersion:|targetSdkVersion:)' "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           grep -q "name='meteapps.stem'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
-          grep -q "versionCode='41'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
-          grep -q "versionName='4.1'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionCode='138'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionName='13.8'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           grep -q "sdkVersion:'31'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           sha256sum "$APK" > "$RUNNER_TEMP/stem-logs/10-apk-sha256.txt"
       - uses: actions/upload-artifact@v4
