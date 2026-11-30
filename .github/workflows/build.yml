@@ -31,7 +31,7 @@ jobs:
             unzip -q STEM-source.zip -d stem-project
             test -f stem-project/settings.gradle
             test -f stem-project/app/build.gradle
-            grep -F "versionCode 40; versionName '4.0'" stem-project/app/build.gradle
+            grep -F "versionCode 41; versionName '4.1'" stem-project/app/build.gradle
             sha256sum STEM-source.zip
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/01-source.txt"
       - uses: actions/setup-java@v4
@@ -90,8 +90,9 @@ jobs:
             python3 tests/chat_paging_test.py
             python3 tests/source_snapshot_test.py
             python3 tests/memory_migration_v26.py
-            python3 tests/preservation_v40.py
+            python3 tests/preservation_v41.py
             python3 tests/interface_v39_test.py
+            python3 tests/paging_v41_test.py
             python3 tests/speech_corpus_v27.py
             python3 tests/research_v33_test.py
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/03-regression.txt"
@@ -172,8 +173,8 @@ jobs:
           "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/stem-logs/09-apk-info.txt" 2>&1
           grep -E '^(package:|sdkVersion:|targetSdkVersion:)' "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           grep -q "name='meteapps.stem'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
-          grep -q "versionCode='40'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
-          grep -q "versionName='4.0'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionCode='41'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionName='4.1'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           grep -q "sdkVersion:'31'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           sha256sum "$APK" > "$RUNNER_TEMP/stem-logs/10-apk-sha256.txt"
       - uses: actions/upload-artifact@v4
