@@ -14,7 +14,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
@@ -31,7 +31,7 @@ jobs:
             unzip -q STEM-source.zip -d stem-project
             test -f stem-project/settings.gradle
             test -f stem-project/app/build.gradle
-            grep -F "versionCode 38; versionName '3.8'" stem-project/app/build.gradle
+            grep -F "versionCode 40; versionName '4.0'" stem-project/app/build.gradle
             sha256sum STEM-source.zip
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/01-source.txt"
       - uses: actions/setup-java@v4
@@ -61,6 +61,7 @@ jobs:
             echo "SDK manager: $manager"
             "$manager" --version
             packages=()
+            [[ -f "$sdk/ndk/27.2.12479018/build/cmake/android.toolchain.cmake" ]] || packages+=('ndk;27.2.12479018')
             [[ -s "$sdk/platforms/android-35/android.jar" ]] || packages+=('platforms;android-35')
             if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/zipalign" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
               packages+=('build-tools;35.0.0')
@@ -89,7 +90,8 @@ jobs:
             python3 tests/chat_paging_test.py
             python3 tests/source_snapshot_test.py
             python3 tests/memory_migration_v26.py
-            python3 tests/preservation_v38.py
+            python3 tests/preservation_v40.py
+            python3 tests/interface_v39_test.py
             python3 tests/speech_corpus_v27.py
             python3 tests/research_v33_test.py
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/03-regression.txt"
@@ -105,6 +107,12 @@ jobs:
         run: |
           set -euo pipefail
           gradle --no-daemon --console=plain --stacktrace :app:testReleaseUnitTest 2>&1 | tee "$RUNNER_TEMP/stem-logs/05-unit-tests.txt"
+      - name: Build native ARM64 inference engines (no model weights or signing secrets)
+        working-directory: stem-project
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/build_native_v40.sh 2>&1 | tee "$RUNNER_TEMP/stem-logs/06-native.txt"
       - name: Build unsigned APK (no signing secrets)
         working-directory: stem-project
         shell: bash
@@ -113,6 +121,9 @@ jobs:
           {
             gradle --no-daemon --console=plain --stacktrace :app:assembleRelease
             test -s app/build/outputs/apk/release/app-release-unsigned.apk
+            unzip -Z1 app/build/outputs/apk/release/app-release-unsigned.apk > "$RUNNER_TEMP/stem-logs/apk-entries.txt"
+            grep -Fx lib/arm64-v8a/libstem_llama.so "$RUNNER_TEMP/stem-logs/apk-entries.txt"
+            grep -Fx lib/arm64-v8a/libstem_whisper.so "$RUNNER_TEMP/stem-logs/apk-entries.txt"
             "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release-unsigned.apk
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/06-assemble.txt"
       - name: Sign APK using existing permanent key
@@ -161,8 +172,8 @@ jobs:
           "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/stem-logs/09-apk-info.txt" 2>&1
           grep -E '^(package:|sdkVersion:|targetSdkVersion:)' "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           grep -q "name='meteapps.stem'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
-          grep -q "versionCode='38'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
-          grep -q "versionName='3.8'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionCode='40'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionName='4.0'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           grep -q "sdkVersion:'31'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           sha256sum "$APK" > "$RUNNER_TEMP/stem-logs/10-apk-sha256.txt"
       - uses: actions/upload-artifact@v4
