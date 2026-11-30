@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       LANG: C.UTF-8
@@ -41,17 +41,41 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - uses: android-actions/setup-android@v3
-      - name: Install SDK and show toolchain
+      # Use the hosted runner's Android SDK; do not request obsolete package "tools".
+      - name: Verify Android SDK and install only missing required packages
         shell: bash
         run: |
           set -euo pipefail
           {
             java -version
             gradle --version
-            sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-            test -f "$ANDROID_HOME/platforms/android-35/android.jar"
-            test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+            test -d "$sdk" || { echo "Android SDK missing: $sdk"; exit 1; }
+            export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+            printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$manager" ]]; then
+              manager="$(find "$sdk/cmdline-tools" -mindepth 3 -maxdepth 3 -type f -name sdkmanager -executable | sort -V | tail -n 1)"
+            fi
+            test -x "$manager" || { echo 'Preinstalled sdkmanager not found'; exit 1; }
+            echo "SDK manager: $manager"
+            "$manager" --version
+            packages=()
+            [[ -s "$sdk/platforms/android-35/android.jar" ]] || packages+=('platforms;android-35')
+            if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/zipalign" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
+              packages+=('build-tools;35.0.0')
+            fi
+            if (( ${#packages[@]} )); then
+              printf 'Installing required SDK package: %s\n' "${packages[@]}"
+              "$manager" --sdk_root="$sdk" --install "${packages[@]}" </dev/null
+            else
+              echo 'Required Android SDK packages already installed.'
+            fi
+            test -s "$sdk/platforms/android-35/android.jar"
+            for tool in apksigner zipalign aapt; do
+              test -x "$sdk/build-tools/35.0.0/$tool"
+            done
+            echo 'Android SDK preflight passed.'
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/02-toolchain.txt"
       - name: JVM regression and data preservation
         working-directory: stem-project
