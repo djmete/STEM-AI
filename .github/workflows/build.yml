@@ -31,7 +31,7 @@ jobs:
             unzip -q STEM-source.zip -d stem-project
             test -f stem-project/settings.gradle
             test -f stem-project/app/build.gradle
-            grep -F "versionCode 141; versionName '14.1'" stem-project/app/build.gradle
+            grep -F "versionCode 159; versionName '15.9'" stem-project/app/build.gradle
             sha256sum STEM-source.zip
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/01-source.txt"
       - uses: actions/setup-java@v4
@@ -97,6 +97,22 @@ jobs:
             python3 tests/media_v43_test.py
             python3 tests/speech_corpus_v27.py
             python3 tests/research_v33_test.py
+            python3 tests/model_visibility_v144.py
+            python3 tests/ram_recovery_v145.py
+            python3 tests/ram_recovery_v146.py
+            python3 tests/ram_recovery_v147.py
+            python3 tests/ram_recovery_v148.py
+            python3 tests/ram_recovery_v149.py
+            python3 tests/recovery_v150.py
+            python3 tests/live_ram_v151.py
+            python3 tests/ram_neural_v152.py
+            python3 tests/compact_evidence_v153.py
+            python3 tests/compact_prompt_v154.py
+            python3 tests/neural_ram_v155.py
+            python3 tests/startup_evidence_v156.py
+            python3 tests/final_ram_v157.py
+            python3 tests/prefill_recovery_v158.py
+            python3 tests/runtime_lifecycle_v159.py
           } 2>&1 | tee "$RUNNER_TEMP/stem-logs/03-regression.txt"
       - name: Android compile (no signing secrets)
         working-directory: stem-project
@@ -203,8 +219,8 @@ jobs:
           "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/stem-logs/09-apk-info.txt" 2>&1
           grep -E '^(package:|sdkVersion:|targetSdkVersion:)' "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           grep -q "name='meteapps.stem'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
-          grep -q "versionCode='141'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
-          grep -q "versionName='14.1'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionCode='159'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
+          grep -q "versionName='15.9'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           grep -q "sdkVersion:'31'" "$RUNNER_TEMP/stem-logs/09-apk-info.txt"
           sha256sum "$APK" > "$RUNNER_TEMP/stem-logs/10-apk-sha256.txt"
       - uses: actions/upload-artifact@v4
